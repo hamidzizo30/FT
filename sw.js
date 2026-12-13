@@ -1,8 +1,8 @@
 // Friday League service worker
 // - pages/code: network first (updates show up right away), cache as offline fallback
 // - images (avatars, icons): cache first, refreshed quietly in the background
-const CACHE = "friday-league-v13";
-const IMG_CACHE = "friday-league-img-v2";
+const CACHE = "friday-league-v14";
+const IMG_CACHE = "friday-league-img-v3";
 const AVATARS = ["11","2","33","44","5","6","7","8","9"].map(n => `./${n}.png`).concat(["./sedik.png"]);
 const SHELL = ["./", "./index.html", "./manifest.webmanifest"];
 const ICONS = ["./icon-192-trophy.png", "./icon-512-trophy.png", "./maskable-512-trophy.png", "./apple-touch-icon-trophy.png", "./favicon-48-trophy.png"];
