@@ -50,5 +50,5 @@ Edit the files and upload them again to the GitHub repo using **Add file → Upl
 ## How it works
 - **Login:** choose your user from the dropdown. The first time, you create your password. After that, that password is how you log in.
 - **Admin (Mohamed):** creates tournaments, adds players, resets passwords, and finishes or deletes tournaments.
-- **Solo / Duo:** in Duo, players are paired into teams of 2, either randomly or by hand.
+- **Solo / Duo:** in Duo, players are paired into teams of 2, either randomly or by hand. With an odd number of players, one plays as a solo team (e.g. 5 players → 3 teams: 2 + 2 + 1).
 - **Table order:** points, then head-to-head results, then goal difference, then goals scored. The champion is announced early as soon as nobody can catch the leader.

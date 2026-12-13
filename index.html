@@ -350,17 +350,17 @@ const matchesOf = t => Object.values(t.matches||{}).sort((a,b)=>a.round-b.round 
 const playersOf = t => (Array.isArray(t.players)?t.players:Object.values(t.players||{}));
 const activeTs = () => tournaments().filter(t=>t.status==="active");
 
-/* participants: a user (solo) or a team of 2 (duo) */
+/* participants: a user (solo) or a team of 1–2 (duo) */
 const isDuo = t => t.mode==="duo";
 function members(t,pid){ if(!isDuo(t)) return [pid]; const tm=(t.teams||{})[pid]; return tm ? (Array.isArray(tm.members)?tm.members:Object.values(tm.members||{})) : []; }
 function pName(t,pid){ return isDuo(t) ? members(t,pid).map(id=>U(id)?.name||"?").join(" & ") : (U(pid)?.name||"?"); }
 function pAv(t,pid,size=""){
   if(!isDuo(t)) return av(U(pid),size);
-  const [a,b]=members(t,pid); return `<div class="duo ${size}">${av(U(a),size)}${av(U(b),size)}</div>`;
+  const m=members(t,pid); return `<div class="duo ${size}">${(m.length?m:[null]).map(id=>av(U(id),size)).join("")}</div>`;
 }
 const tUsers = t => isDuo(t) ? playersOf(t).flatMap(p=>members(t,p)) : playersOf(t);
 const sideHas = (t,pid,u) => members(t,pid).includes(u);
-function pairUp(ids){ const s=shuffle(ids), out=[]; for(let i=0;i+1<s.length;i+=2) out.push([s[i],s[i+1]]); return out; }
+function pairUp(ids){ const s=shuffle(ids), out=[]; for(let i=0;i<s.length;i+=2) out.push(s[i+1]?[s[i],s[i+1]]:[s[i]]); return out; } // odd count → last player is a team of 1
 
 function shuffle(a){ a=[...a]; for(let i=a.length-1;i>0;i--){ const j=Math.floor(Math.random()*(i+1)); [a[i],a[j]]=[a[j],a[i]]; } return a; }
 
@@ -940,7 +940,7 @@ function sheetNewTour(){
   };
   const draw=()=>{
     if(mode==="duo"){ rand ? (teams.flat().length!==sel.size || teams.flat().some(id=>!sel.has(id)) ? reshuffle() : 0) : syncManual(); }
-    const n = mode==="duo" ? Math.floor(sel.size/2) : sel.size, total = n*(n-1)/2*cycles;
+    const n = mode==="duo" ? teams.length : sel.size, total = n*(n-1)/2*cycles;
     $("#ntbody").innerHTML = `
       <div class="field"><label>Mode</label>
         <div class="seg"><button class="${mode==="solo"?"on":""}" data-mode="solo">Solo</button><button class="${mode==="duo"?"on":""}" data-mode="duo">Duo</button></div></div>
@@ -949,7 +949,7 @@ function sheetNewTour(){
       ${mode==="duo"?`
       <div class="field"><label>Teams</label>
         <div class="seg" style="margin-bottom:8px"><button class="${rand?"on":""}" data-rand="1">Random</button><button class="${!rand?"on":""}" data-rand="0">Manual</button></div>
-        ${teams.map((p,i)=>`<div class="team"><span class="mut" style="width:18px">${i+1}</span>${p.map(id=>`<button class="chip ${pick===id?"on":""}" data-sw="${id}">${esc(U(id)?.name)}</button>`).join('<span class="mut">&</span>')}${p.length<2?'<span class="mut small">needs a partner</span>':""}</div>`).join("")}
+        ${teams.map((p,i)=>`<div class="team"><span class="mut" style="width:18px">${i+1}</span>${p.map(id=>`<button class="chip ${pick===id?"on":""}" data-sw="${id}">${esc(U(id)?.name)}</button>`).join('<span class="mut">&</span>')}${p.length<2?'<span class="mut small">solo team</span>':""}</div>`).join("")}
         ${rand?`<button class="btn sm sec2" style="width:100%;margin-top:6px" data-reroll="1">Shuffle again</button>`:`<div class="small mut" style="margin-top:6px">Tap two players to swap them</div>`}
       </div>`:""}
       <div class="field"><label>Cycles</label>
@@ -981,8 +981,8 @@ function sheetNewTour(){
     const ids=selIds(), id=uid("t");
     let t;
     if(mode==="duo"){
-      if(ids.length%2) return err.textContent="Duo needs an even number of players.";
-      if(ids.length<4) return err.textContent="Pick at least 4 players.";
+      if(ids.length<3) return err.textContent="Pick at least 3 players.";
+      if(teams.length<2) return err.textContent="Need at least 2 teams.";
       const tm={}, pids=[];
       teams.forEach((p,i)=>{ const tid="d"+(i+1); tm[tid]={id:tid, members:p}; pids.push(tid); });
       const {matches,rounds}=schedule(pids,cycles);
@@ -1009,18 +1009,18 @@ function sheetManage(tid){
       ${playersOf(t).length>2?`<button class="btn sm ghost" data-rm="${p}">Remove</button>`:""}</div>`).join("")}
     <div class="sec h">${isDuo(t)?"Add team":"Add player"}</div>
     ${free.length? `<div style="display:flex;flex-wrap:wrap;gap:8px">${free.map(u=>`<button class="chip ${pick.includes(u.id)?"on":""}" data-add="${u.id}">${esc(u.name)}</button>`).join("")}</div>
-      ${isDuo(t)?`<div class="row" style="margin-top:10px"><button class="btn sm sec2 grow" style="width:100%" data-randpair="1" ${free.length<2?"disabled":""}>Random pair</button><button class="btn sm grow" style="width:100%" data-addteam="1" ${pick.length!==2?"disabled style='opacity:.5;width:100%'":""}>Add team</button></div>`:""}`
+      ${isDuo(t)?`<div class="row" style="margin-top:10px"><button class="btn sm sec2 grow" style="width:100%" data-randpair="1" ${!free.length?"disabled":""}>Random pair</button><button class="btn sm grow" style="width:100%" data-addteam="1" ${!pick.length?"disabled style='opacity:.5;width:100%'":""}>Add team</button></div>`:""}`
       : `<div class="small mut">Everyone is already in</div>`}`);
   $("#modal").querySelectorAll("[data-rm]").forEach(b=>b.onclick=()=>{ const p=b.dataset.rm;
     sheetConfirm(`Remove ${esc(pName(t,p))}?`,"","Remove",()=>{ removeParticipant(tid,p); toast("Removed"); },true); });
   $("#modal").querySelectorAll("[data-add]").forEach(b=>b.onclick=()=>{ const id=b.dataset.add;
     if(!isDuo(t)){ sheetConfirm(`Add ${esc(U(id).name)}?`,"","Add",()=>{ addParticipant(tid,id); toast("Added"); }); return; }
     const i=pick.indexOf(id); i>=0?pick.splice(i,1):(pick.length<2&&pick.push(id)); sheetManage(tid); });
-  const rp=$("[data-randpair]"); if(rp) rp.onclick=()=>{ const [a,b]=shuffle(free.map(u=>u.id)); sheetManage.pick=[a,b]; sheetManage(tid); };
-  const at=$("[data-addteam]"); if(at) at.onclick=()=>{ if(pick.length!==2) return;
+  const rp=$("[data-randpair]"); if(rp) rp.onclick=()=>{ sheetManage.pick=shuffle(free.map(u=>u.id)).slice(0,2); sheetManage(tid); };
+  const at=$("[data-addteam]"); if(at) at.onclick=()=>{ if(!pick.length) return;
     const nums=Object.keys(t.teams||{}).map(k=>parseInt(k.slice(1))||0), tid2="d"+(Math.max(0,...nums)+1);
     const team={id:tid2, members:[...pick]}; sheetManage.pick=[];
-    sheetConfirm(`Add ${esc(U(pick[0]).name)} & ${esc(U(pick[1]).name)}?`,"","Add team",()=>{ addParticipant(tid,tid2,team); toast("Team added"); }); };
+    sheetConfirm(`Add ${pick.map(id=>esc(U(id).name)).join(" & ")}${pick.length===1?" (solo)":""}?`,"","Add team",()=>{ addParticipant(tid,tid2,team); toast("Team added"); }); };
 }
 
 function sheetNotifs(){
