@@ -51,4 +51,5 @@ Edit the files and upload them again to the GitHub repo using **Add file → Upl
 - **Login:** choose your user from the dropdown. The first time, you create your password. After that, that password is how you log in.
 - **Admin (Mohamed):** creates tournaments, adds players, resets passwords, and finishes or deletes tournaments.
 - **Solo / Duo:** in Duo, players are paired into teams of 2, either randomly or by hand. With an odd number of players, one plays as a solo team (e.g. 5 players → 3 teams: 2 + 2 + 1).
+- **League / Groups:** League is a single round-robin table. Groups splits players (or teams) into Group A and Group B — tap to move, or shuffle. Each group plays home & away, the top 2 of each group go to the semi-finals (1st A vs 2nd B, 1st B vs 2nd A), then the final and 3rd-place match. Knockout draws are settled by picking the penalties winner.
 - **Table order:** points, then head-to-head results, then goal difference, then goals scored. The champion is announced early as soon as nobody can catch the leader.

@@ -124,6 +124,11 @@ td.pts{font-weight:700;font-size:15px}
 tr.me td.pl b{color:var(--a1)}
 .pos{display:inline-grid;place-items:center;width:22px;height:22px;border-radius:7px;font-weight:700;font-size:12px;background:rgba(255,255,255,.06)}
 tr.lead .pos{background:var(--a1)}
+tr.q .pos{background:var(--a1)}
+tr.q + tr:not(.q) td{border-top:1px dashed color-mix(in srgb,var(--a1) 50%,transparent)}
+.mrow .pens{display:block;font-size:10px;font-weight:500;color:var(--mut)}
+.podium{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;text-align:center}
+.podium .n{font-weight:700;font-size:13px;margin-top:6px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .form{display:flex;gap:3px;justify-content:center}
 .form i{width:8px;height:8px;border-radius:50%}
 .fW{background:var(--win)} .fD{background:var(--draw)} .fL{background:var(--loss)}
@@ -391,10 +396,10 @@ function schedule(ids, cycles){
   return {matches, rounds: cycles*(n-1)};
 }
 
-function standings(t){
-  const ps = playersOf(t), rows = {};
+function standings(t, ids, onlyMs){
+  const ps = ids || playersOf(t), rows = {};
   ps.forEach(id => rows[id] = {id, p:0,w:0,d:0,l:0,gf:0,ga:0,pts:0,rem:0,form:[]});
-  const ms = matchesOf(t);
+  const ms = onlyMs || leagueMs(t);
   for(const m of ms){
     const H=rows[m.home], A=rows[m.away]; if(!H||!A) continue;
     if(!m.played){ H.rem++; A.rem++; continue; }
@@ -425,6 +430,53 @@ function standings(t){
   }
   return out;
 }
+/* ---------- Groups format: 2 groups (home & away) → semi-finals, final, 3rd place ---------- */
+const isGroups = t => t.format==="groups";
+const arr = v => Array.isArray(v) ? v : Object.values(v||{});
+const groupIds = (t,g) => arr((t.groups||{})[g]);
+const groupMs = (t,g) => matchesOf(t).filter(m=>m.group===g);
+const leagueMs = t => matchesOf(t).filter(m=>!m.ko);
+const groupTable = (t,g) => standings(t, groupIds(t,g), groupMs(t,g));
+const KO_LABEL = {sf:"Semi-final", final:"Final", third:"3rd place"};
+const roundLabel = m => m.ko==="sf" ? "Semi-finals" : m.ko ? "Final & 3rd place" : "Matchday "+m.round;
+function koWinner(m){ if(!m || !m.played || !m.home || !m.away) return null; return m.hs>m.as ? m.home : m.as>m.hs ? m.away : (m.pw==="away" ? m.away : m.home); }
+function koLoser(m){ const w=koWinner(m); return w ? (w===m.home ? m.away : m.home) : null; }
+function groupsSchedule(groups, cycles){
+  const all=[]; let G=0;
+  Object.entries(groups).forEach(([g,ids])=>{ const {matches,rounds}=schedule(ids,cycles); G=Math.max(G,rounds); Object.values(matches).forEach(m=>all.push({...m, group:g})); });
+  all.sort((a,b)=>a.round-b.round || a.group.localeCompare(b.group) || a.n-b.n);
+  const matches={}; let n=0;
+  all.forEach(m=>{ n++; const id="m"+String(n).padStart(3,"0"); matches[id]={...m, id, n}; });
+  const ko=(id,round,kind,hl,al)=>{ n++; matches[id]={id, round, n, ko:kind, hl, al, played:false}; };
+  ko("ko_sf1",   G+1, "sf",    "1st Group A", "2nd Group B");
+  ko("ko_sf2",   G+1, "sf",    "1st Group B", "2nd Group A");
+  ko("ko_third", G+2, "third", "Loser SF 1",  "Loser SF 2");
+  ko("ko_final", G+2, "final", "Winner SF 1", "Winner SF 2");
+  return {matches, rounds:G+2};
+}
+/* fill knockout slots from results and crown the final winner — returns a db update map */
+function groupsProgress(t){
+  const tid=t.id, M=t.matches||{}, map={}, base=`tournaments/${tid}/matches/`;
+  const set=(mid,h,a)=>{ const m=M[mid]; if(!m || m.played) return; if((m.home||null)!==h || (m.away||null)!==a){ map[base+mid+"/home"]=h; map[base+mid+"/away"]=a; } };
+  const gms=matchesOf(t).filter(m=>m.group), gDone = gms.length>0 && gms.every(m=>m.played);
+  const A = gDone ? groupTable(t,"A").map(r=>r.id) : [], B = gDone ? groupTable(t,"B").map(r=>r.id) : [];
+  set("ko_sf1", A[0]||null, B[1]||null);
+  set("ko_sf2", B[0]||null, A[1]||null);
+  const s1=M.ko_sf1, s2=M.ko_sf2, sfDone = !!(s1 && s2 && s1.played && s2.played);
+  set("ko_final", sfDone?koWinner(s1):null, sfDone?koWinner(s2):null);
+  set("ko_third", sfDone?koLoser(s1):null,  sfDone?koLoser(s2):null);
+  if(gDone && s1 && !s1.home && !s1.played) Object.assign(map, notifMap(tUsers(t), "🏁 Semi-finals set · "+t.name, `${pName(t,A[0])} vs ${pName(t,B[1])} · ${pName(t,B[0])} vs ${pName(t,A[1])}`));
+  if(sfDone && M.ko_final && !M.ko_final.home && !M.ko_final.played) Object.assign(map, notifMap(tUsers(t), "🏆 Final set · "+t.name, `${pName(t,koWinner(s1))} vs ${pName(t,koWinner(s2))}`));
+  const champ = koWinner(M.ko_final);
+  if(champ && (t.status==="active" || t.winner!==champ)){
+    map[`tournaments/${tid}/status`]="finished"; map[`tournaments/${tid}/winner`]=champ; map[`tournaments/${tid}/finishedAt`]=Date.now(); map[`tournaments/${tid}/manualFinish`]=null;
+    Object.assign(map, notifMap("all", "🏆 "+pName(t,champ)+" win"+(isDuo(t)?"":"s")+" "+t.name+"!", "Won the final."));
+  } else if(!champ && t.status==="finished" && !t.manualFinish){ // final result was cleared
+    map[`tournaments/${tid}/status`]="active"; map[`tournaments/${tid}/winner`]=null; map[`tournaments/${tid}/finishedAt`]=null;
+  }
+  return map;
+}
+
 /* leader can't be caught even if he loses every remaining match */
 function isClinched(rows){
   if(rows.length<2) return false;
@@ -433,7 +485,7 @@ function isClinched(rows){
 }
 function allPlayed(t){ return matchesOf(t).every(m=>m.played); }
 
-function canEdit(t,m){ const me=ME(); if(!me) return false; if(me.isAdmin) return true; if(t.status!=="active") return false; return sideHas(t,m.home,me.id) || sideHas(t,m.away,me.id); }
+function canEdit(t,m){ const me=ME(); if(!me || !m.home || !m.away) return false; if(me.isAdmin) return true; if(t.status!=="active") return false; return sideHas(t,m.home,me.id) || sideHas(t,m.away,me.id); }
 
 function notifMap(to, title, body, extra={}){
   const id = uid("n");
@@ -493,7 +545,8 @@ function postResult(tid, m){
   const t = DB.tournaments[tid]; if(!t) return;
   const rows = standings(t), map = {}, ps = tUsers(t);
   const H=pName(t,m.home), A=pName(t,m.away);
-  Object.assign(map, notifMap(ps, "⚽ Result · "+t.name, `${H} ${m.hs} – ${m.as} ${A}`));
+  Object.assign(map, notifMap(ps, "⚽ Result · "+t.name, `${H} ${m.hs} – ${m.as} ${A}`+(m.ko && m.hs===m.as ? ` (${pName(t,koWinner(m))} on pens)` : "")));
+  if(isGroups(t)){ Object.assign(map, groupsProgress(t)); dbUpdate(map); return; }
   if(t.status==="active"){
     if(allPlayed(t)){
       map[`tournaments/${tid}/status`]="finished";
@@ -628,13 +681,16 @@ function matchRow(t,m,opts={}){
   const me=ME(), mine = sideHas(t,m.home,me.id)||sideHas(t,m.away,me.id);
   const edit = canEdit(t,m);
   let sc;
-  if(m.played){ sc=`<div class="sc">${m.hs}<span class="mut" style="margin:0 3px">-</span>${m.as}</div>`; }
+  if(m.played){ sc=`<div class="sc">${m.hs}<span class="mut" style="margin:0 3px">-</span>${m.as}${m.ko&&m.hs===m.as?'<span class="pens">pens</span>':""}</div>`; }
   else sc=`<div class="sc pending">${edit?"+ Score":"vs"}</div>`;
-  const hw = m.played && m.hs>m.as, aw = m.played && m.as>m.hs;
+  const kw = m.ko ? koWinner(m) : null;
+  const hw = m.played && (m.ko ? kw===m.home : m.hs>m.as), aw = m.played && (m.ko ? kw===m.away : m.as>m.hs);
+  const nm = s => m[s] ? esc(pName(t,m[s])) : `<i class="mut">${esc(m[s==="home"?"hl":"al"]||"TBD")}</i>`;
+  const pa = s => m[s] ? pAv(t,m[s],"sm") : av(null,"sm");
   return `<div class="mrow ${mine?"mine":""} ${edit?"tap":""}" ${edit?`data-a="score" data-t="${t.id}" data-m="${m.id}"`:""}>
-    <div class="side ${m.played?(hw?"w":aw?"l":""):""}">${pAv(t,m.home,"sm")}<span>${esc(pName(t,m.home))}</span></div>
+    <div class="side ${m.played?(hw?"w":aw?"l":""):""}">${pa("home")}<span>${nm("home")}</span></div>
     ${sc}
-    <div class="side r ${m.played?(aw?"w":hw?"l":""):""}"><span>${esc(pName(t,m.away))}</span>${pAv(t,m.away,"sm")}</div>
+    <div class="side r ${m.played?(aw?"w":hw?"l":""):""}"><span>${nm("away")}</span>${pa("away")}</div>
   </div>`;
 }
 function tChips(list, sel){
@@ -686,7 +742,7 @@ function viewHome(){
     const inT = tUsers(t).includes(me.id);
     h += `<div class="card hero">
       <div class="row between"><span class="pill live"><span class="dot"></span>Live</span></div>
-      <div class="h it" style="font-size:26px;font-weight:700;margin-top:10px">${esc(t.name)}${isDuo(t)?' <span class="pill">Duo</span>':""}</div>
+      <div class="h it" style="font-size:26px;font-weight:700;margin-top:10px">${esc(t.name)}${isDuo(t)?' <span class="pill">Duo</span>':""}${isGroups(t)?' <span class="pill">Groups</span>':""}</div>
       <div class="row between small mut" style="margin:8px 0 6px"><span>${played}/${ms.length}</span></div>
       <div class="progress"><i style="width:${played/ms.length*100}%"></i></div>
     </div>`;
@@ -695,7 +751,7 @@ function viewHome(){
     if(focus){
       const edit=canEdit(t,focus);
       h += `<div class="card">
-        <div class="row between"><span class="sec h" style="margin:0">${myNext?"Your next match":"Next up"}</span><span class="pill">Matchday ${focus.round}</span></div>
+        <div class="row between"><span class="sec h" style="margin:0">${myNext?"Your next match":"Next up"}</span><span class="pill">${focus.ko?KO_LABEL[focus.ko]:"Matchday "+focus.round}</span></div>
         <div class="vs">
           <div class="p">${pAv(t,focus.home,"lg")}<div class="n">${esc(pName(t,focus.home))}</div></div>
           <div class="mid grad-t">VS</div>
@@ -712,7 +768,7 @@ function viewHome(){
         let lastR=null;
         h += `<div class="sec h row between"><span>Upcoming · ${up.length}</span><button class="small" style="color:var(--a1)" data-a="manage" data-id="${t.id}">Manage players</button></div>`;
         up.slice(0,lim).forEach((m,i)=>{
-          if(m.round!==lastR){ h += `<div class="small mut" style="margin:10px 4px 2px">Matchday ${m.round}</div>`; lastR=m.round; }
+          if(m.round!==lastR){ h += `<div class="small mut" style="margin:10px 4px 2px">${roundLabel(m)}</div>`; lastR=m.round; }
           h += matchRow(t,m);
         });
         if(up.length>6) h += `<button class="btn sm ghost" style="width:100%;margin-top:4px" data-a="toggleup">${ui.allUp?"Show less":"Show all"}</button>`;
@@ -721,7 +777,8 @@ function viewHome(){
       h += `<div class="sec h">Next up</div>` + matchRow(t,nextUp);
     }
     // mini table
-    h += `<div class="sec h row between"><span>Table</span><button class="small" style="color:var(--a1)" data-a="gotable" data-id="${t.id}">View all</button></div>
+    if(isGroups(t)) h += groupsHTML(t,false);
+    else h += `<div class="sec h row between"><span>Table</span><button class="small" style="color:var(--a1)" data-a="gotable" data-id="${t.id}">View all</button></div>
     <div class="card" style="padding:6px 12px">${tableHTML(t, rows.slice(0,4), false)}</div>`;
     const recent = ms.filter(m=>m.played).sort((a,b)=>(b.at||0)-(a.at||0)).slice(0,3);
     if(recent.length) h += `<div class="sec h">Results</div>` + recent.map(m=>matchRow(t,m)).join("");
@@ -731,12 +788,12 @@ function viewHome(){
 }
 
 /* ---------- TABLE ---------- */
-function tableHTML(t, rows, full=true){
+function tableHTML(t, rows, full=true, q=0){
   const me=ME(), form = full && !isDuo(t);
   return `<table>
     <tr><th>#</th><th class="pl">${isDuo(t)?"Team":"Player"}</th><th>P</th>${full?"<th>W</th><th>D</th><th>L</th>":""}<th>GD</th>${form?"<th>Form</th>":""}<th>Pts</th></tr>
     ${rows.map((r,i)=>{ const champ = t.winner===r.id, mem=members(t,r.id);
-      return `<tr class="${i===0?"lead":""} ${mem.includes(me.id)?"me":""}" data-a="profile" data-id="${mem.includes(me.id)?me.id:mem[0]}" style="cursor:pointer">
+      return `<tr class="${q ? (i<q?"q":"") : (i===0?"lead":"")} ${mem.includes(me.id)?"me":""}" data-a="profile" data-id="${mem.includes(me.id)?me.id:mem[0]}" style="cursor:pointer">
         <td><span class="pos">${i+1}</span></td>
         <td class="pl"><div class="row" style="gap:8px">${pAv(t,r.id,"sm")}<b style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:${full?(isDuo(t)?110:80):150}px">${esc(pName(t,r.id))}</b>${champ?"👑":""}</div></td>
         <td>${r.p}</td>${full?`<td>${r.w}</td><td>${r.d}</td><td>${r.l}</td>`:""}
@@ -744,6 +801,22 @@ function tableHTML(t, rows, full=true){
         ${form?`<td><div class="form">${r.form.slice(-5).map(f=>`<i class="f${f}"></i>`).join("")||'<span class="mut">–</span>'}</div></td>`:""}
         <td class="pts">${r.pts}</td></tr>`; }).join("")}
   </table>`;
+}
+function groupsHTML(t, full){
+  return ["A","B"].map((g,i)=>`<div class="sec h row between"><span>Group ${g}</span>${!full&&i===0?`<button class="small" style="color:var(--a1)" data-a="gotable" data-id="${t.id}">View all</button>`:""}</div>
+    <div class="card" style="padding:${full?"8px 10px":"6px 12px"}">${tableHTML(t, groupTable(t,g), full, 2)}</div>`).join("")
+    + (full ? "" : `<div class="small mut" style="margin:6px 4px 0">Top 2 of each group go to the semi-finals</div>`);
+}
+function bracketHTML(t){
+  const M=t.matches||{}, f=M.ko_final, th=M.ko_third, champ=koWinner(f);
+  let h = `<div class="sec h">Semi-finals</div>${["ko_sf1","ko_sf2"].filter(k=>M[k]).map(k=>matchRow(t,M[k])).join("")}`;
+  if(f) h += `<div class="sec h">Final</div>${matchRow(t,f)}`;
+  if(th) h += `<div class="sec h">3rd place</div>${matchRow(t,th)}`;
+  if(champ){
+    const pod=[["🥇",champ],["🥈",koLoser(f)],["🥉",koWinner(th)]];
+    h += `<div class="sec h">Podium</div><div class="card podium">${pod.map(([md,id])=>`<div><div style="font-size:22px">${md}</div><div style="display:flex;justify-content:center;margin-top:6px">${id?pAv(t,id,"sm"):av(null,"sm")}</div><div class="n">${id?esc(pName(t,id)):"–"}</div></div>`).join("")}</div>`;
+  }
+  return h;
 }
 function viewTable(){
   const t=currentT();
@@ -758,7 +831,7 @@ function viewTable(){
       ${me.isAdmin?`<button class="iconbtn" data-a="tmenu" data-id="${t.id}" title="Options">⋯</button>`:""}
     </div>
     ${champBanner(t)}
-    <div class="card" style="padding:8px 10px">${tableHTML(t,rows,true)}</div>
+    ${isGroups(t) ? groupsHTML(t,true) + bracketHTML(t) : `<div class="card" style="padding:8px 10px">${tableHTML(t,rows,true)}</div>`}
 `;
 }
 
@@ -775,7 +848,7 @@ function viewMatches(){
   return `${tChips(tournaments(), t.id)}
     <div class="h it" style="font-size:22px;font-weight:700;margin:10px 2px">${esc(t.name)}</div>
     <div class="seg" style="margin-bottom:6px">${[["all","All"],["mine","Mine"],["left","To play"],["done","Played"]].map(([k,l])=>`<button class="${ui.mfilter===k?"on":""}" data-a="mfilter" data-v="${k}">${l}</button>`).join("")}</div>
-    ${Object.keys(byR).length? Object.entries(byR).map(([r,list])=>`<div class="sec h">Matchday ${r}</div>${list.map(m=>matchRow(t,m)).join("")}`).join("") : `<div class="card empty"><div class="mut">Nothing here.</div></div>`}`;
+    ${Object.keys(byR).length? Object.entries(byR).map(([r,list])=>`<div class="sec h">${roundLabel(list[0])}</div>${list.map(m=>matchRow(t,m)).join("")}`).join("") : `<div class="card empty"><div class="mut">Nothing here.</div></div>`}`;
 }
 
 /* ---------- HISTORY ---------- */
@@ -889,9 +962,10 @@ function closeSheet(){ $("#modal").innerHTML=""; }
 
 function sheetScore(tid, mid){
   const t=DB.tournaments[tid], m=t.matches[mid];
-  let hs = m.played?m.hs:0, as = m.played?m.as:0;
+  let hs = m.played?m.hs:0, as = m.played?m.as:0, pw = m.played&&m.ko&&m.hs===m.as ? (m.pw||"home") : null;
   openSheet(`
     <div class="center">
+    ${m.ko?`<div class="pill gold" style="margin-top:6px">${KO_LABEL[m.ko]}</div>`:""}
     <div class="h it" style="font-size:24px;font-weight:700;margin-top:8px">${m.played?"Edit result":"Final score"}</div></div>
     <div class="vs" style="margin:20px 0">
       <div class="p">${pAv(t,m.home,"lg")}<div class="n">${esc(pName(t,m.home))}</div>
@@ -900,7 +974,9 @@ function sheetScore(tid, mid){
       <div class="p">${pAv(t,m.away,"lg")}<div class="n">${esc(pName(t,m.away))}</div>
         <div class="stepper"><button class="b" data-s="a+">+</button><input class="num" id="as" inputmode="numeric" value="${as}"><button class="b" data-s="a-">−</button></div></div>
     </div>
-    
+    ${m.ko?`<div class="field" id="pensbox"><label>Draw? Winner on penalties</label>
+      <div class="seg"><button data-pw="home" class="${pw==="home"?"on":""}">${esc(pName(t,m.home))}</button><button data-pw="away" class="${pw==="away"?"on":""}">${esc(pName(t,m.away))}</button></div></div>
+      <div class="err" id="scerr"></div>`:""}
     <button class="btn" id="savescore">Save result</button>
     ${m.played && ME().isAdmin?`<button class="btn ghost" style="margin-top:8px" id="clearscore">Clear result</button>`:""}
   `);
@@ -908,9 +984,14 @@ function sheetScore(tid, mid){
   $("#modal").querySelectorAll("[data-s]").forEach(b=>b.onclick=e=>{
     e.stopPropagation(); const s=b.dataset.s, el=$(s[0]==="h"?"#hs":"#as"); el.value=clamp(+el.value+(s[1]==="+"?1:-1));
   });
+  $("#modal").querySelectorAll("[data-pw]").forEach(b=>b.onclick=e=>{
+    e.stopPropagation(); pw=b.dataset.pw; $("#modal").querySelectorAll("[data-pw]").forEach(x=>x.classList.toggle("on",x.dataset.pw===pw));
+  });
   $("#savescore").onclick=()=>{
     const h=clamp($("#hs").value), a=clamp($("#as").value);
+    if(m.ko && h===a && !pw) return $("#scerr").textContent="It's a draw — pick who won on penalties.";
     const nm={...m, hs:h, as:a, played:true, by:ME().id, at:Date.now()};
+    if(m.ko) nm.pw = h===a ? pw : null;
     applyPath(`tournaments/${tid}/matches/${mid}`, nm); // so postResult sees it immediately
     closeSheet();
     const map={[`tournaments/${tid}/matches/${mid}`]:nm};
@@ -919,18 +1000,29 @@ function sheetScore(tid, mid){
     toast("✅ Result saved");
   };
   const cl=$("#clearscore"); if(cl) cl.onclick=()=>{
-    dbUpdate({[`tournaments/${tid}/matches/${mid}`]:{id:m.id,round:m.round,n:m.n,home:m.home,away:m.away,played:false}});
+    const {hs:_h, as:_a, pw:_p, by:_b, at:_t, ...rest} = m;
+    dbUpdate({[`tournaments/${tid}/matches/${mid}`]:{...rest, played:false}});
     const t2=DB.tournaments[tid], rows=standings(t2);
+    if(isGroups(t2)){ const pm=groupsProgress(t2); if(Object.keys(pm).length) dbUpdate(pm); closeSheet(); return; }
     if(t2.winner && !isClinched(rows) && t2.status==="active") dbUpdate({[`tournaments/${tid}/winner`]:null,[`tournaments/${tid}/clinchedAt`]:null,[`tournaments/${tid}/clinchAck`]:null});
     closeSheet();
   };
 }
 
 function sheetNewTour(){
-  const sel = new Set(users().map(u=>u.id)); let cycles=2, mode="solo", rand=true, teams=[], pick=null;
+  const sel = new Set(users().map(u=>u.id)); let cycles=2, mode="solo", format="league", rand=true, teams=[], pick=null, grp={};
   const num = tournaments().length+1;
   const selIds = () => users().map(u=>u.id).filter(id=>sel.has(id));
   const reshuffle = () => { teams = pairUp(selIds()); pick=null; };
+  // group draw works on participants: user ids (solo) or "id1+id2" team keys (duo)
+  const parts = () => mode==="duo" ? teams.map(p=>p.join("+")) : selIds();
+  const partName = k => k.split("+").map(id=>U(id)?.name||"?").join(" & ");
+  const regroup = () => { grp={}; shuffle(parts()).forEach((k,i)=>grp[k]=i%2?"B":"A"); };
+  const syncGroups = () => { // keep existing placements, put newcomers in the smaller group
+    const ks=parts(), g2={}; ks.forEach(k=>{ if(grp[k]) g2[k]=grp[k]; });
+    ks.filter(k=>!g2[k]).forEach(k=>{ const a=ks.filter(x=>g2[x]==="A").length, b=ks.filter(x=>g2[x]==="B").length; g2[k]=a<=b?"A":"B"; });
+    grp=g2;
+  };
   const syncManual = () => { // keep manual teams consistent with selection
     const ids=selIds(), used=new Set(teams.flat());
     teams = teams.map(p=>p.filter(id=>sel.has(id))).filter(p=>p.length);
@@ -938,12 +1030,17 @@ function sheetNewTour(){
     const singles=teams.filter(p=>p.length===1); teams=teams.filter(p=>p.length===2);
     for(let i=0;i<singles.length;i+=2) teams.push(singles[i+1]?[singles[i][0],singles[i+1][0]]:[singles[i][0]]);
   };
+  const teamsSync = () => { if(mode==="duo"){ rand ? (teams.flat().length!==sel.size || teams.flat().some(id=>!sel.has(id)) ? reshuffle() : 0) : syncManual(); } };
   const draw=()=>{
-    if(mode==="duo"){ rand ? (teams.flat().length!==sel.size || teams.flat().some(id=>!sel.has(id)) ? reshuffle() : 0) : syncManual(); }
-    const n = mode==="duo" ? teams.length : sel.size, total = n*(n-1)/2*cycles;
+    teamsSync();
+    if(format==="groups") syncGroups();
+    const n = mode==="duo" ? teams.length : sel.size, rr = k => k*(k-1)/2;
+    const total = format==="groups" ? ["A","B"].reduce((s,g)=>s+rr(parts().filter(k=>grp[k]===g).length),0)*cycles + 4 : rr(n)*cycles;
     $("#ntbody").innerHTML = `
       <div class="field"><label>Mode</label>
         <div class="seg"><button class="${mode==="solo"?"on":""}" data-mode="solo">Solo</button><button class="${mode==="duo"?"on":""}" data-mode="duo">Duo</button></div></div>
+      <div class="field"><label>Format</label>
+        <div class="seg"><button class="${format==="league"?"on":""}" data-fmt="league">League</button><button class="${format==="groups"?"on":""}" data-fmt="groups">Groups</button></div></div>
       <div class="field"><label>Players</label>
         <div style="display:flex;flex-wrap:wrap;gap:8px">${users().map(u=>`<button class="chip ${sel.has(u.id)?"on":""}" data-p="${u.id}">${esc(u.name)}</button>`).join("")}</div></div>
       ${mode==="duo"?`
@@ -952,13 +1049,22 @@ function sheetNewTour(){
         ${teams.map((p,i)=>`<div class="team"><span class="mut" style="width:18px">${i+1}</span>${p.map(id=>`<button class="chip ${pick===id?"on":""}" data-sw="${id}">${esc(U(id)?.name)}</button>`).join('<span class="mut">&</span>')}${p.length<2?'<span class="mut small">solo team</span>':""}</div>`).join("")}
         ${rand?`<button class="btn sm sec2" style="width:100%;margin-top:6px" data-reroll="1">Shuffle again</button>`:`<div class="small mut" style="margin-top:6px">Tap two players to swap them</div>`}
       </div>`:""}
-      <div class="field"><label>Cycles</label>
+      ${format==="groups"?`
+      <div class="field"><label>Groups</label>
+        ${["A","B"].map(g=>`<div class="team" style="flex-wrap:wrap"><b style="width:64px">Group ${g}</b>${parts().filter(k=>grp[k]===g).map(k=>`<button class="chip" data-mv="${esc(k)}">${esc(partName(k))}</button>`).join("")||'<span class="mut small">empty</span>'}</div>`).join("")}
+        <button class="btn sm sec2" style="width:100%;margin-top:6px" data-regroup="1">Shuffle groups</button>
+        <div class="small mut" style="margin-top:6px">Tap a ${mode==="duo"?"team":"player"} to move it to the other group. Top 2 of each group play the semi-finals, then the final and 3rd place.</div>
+      </div>`:""}
+      <div class="field"><label>${format==="groups"?"Group cycles (2 = home & away)":"Cycles"}</label>
         <div class="seg">${[1,2,3].map(v=>`<button class="${cycles===v?"on":""}" data-c="${v}">${v}</button>`).join("")}</div></div>
       <div class="small mut center" style="margin:14px 0">${total} matches</div>`;
     const B=$("#ntbody");
     B.querySelectorAll("[data-p]").forEach(b=>b.onclick=()=>{ const id=b.dataset.p; sel.has(id)?sel.delete(id):sel.add(id); draw(); });
     B.querySelectorAll("[data-c]").forEach(b=>b.onclick=()=>{ cycles=+b.dataset.c; draw(); });
-    B.querySelectorAll("[data-mode]").forEach(b=>b.onclick=()=>{ mode=b.dataset.mode; if(mode==="duo") reshuffle(); draw(); });
+    B.querySelectorAll("[data-mode]").forEach(b=>b.onclick=()=>{ mode=b.dataset.mode; if(mode==="duo") reshuffle(); if(format==="groups"){ teamsSync(); regroup(); } draw(); });
+    B.querySelectorAll("[data-fmt]").forEach(b=>b.onclick=()=>{ format=b.dataset.fmt; if(format==="groups"){ cycles=2; teamsSync(); regroup(); } draw(); });
+    B.querySelectorAll("[data-mv]").forEach(b=>b.onclick=()=>{ const k=b.dataset.mv; grp[k]=grp[k]==="A"?"B":"A"; draw(); });
+    B.querySelectorAll("[data-regroup]").forEach(b=>b.onclick=()=>{ regroup(); draw(); });
     B.querySelectorAll("[data-rand]").forEach(b=>b.onclick=()=>{ rand=b.dataset.rand==="1"; if(rand) reshuffle(); pick=null; draw(); });
     B.querySelectorAll("[data-reroll]").forEach(b=>b.onclick=()=>{ reshuffle(); draw(); });
     B.querySelectorAll("[data-sw]").forEach(b=>b.onclick=()=>{
@@ -979,19 +1085,30 @@ function sheetNewTour(){
     const err=$("#nterr");
     const name=$("#tname").value.trim()||`Friday League #${num}`;
     const ids=selIds(), id=uid("t");
-    let t;
+    let t, groups=null;
+    const keyToPid = {};
+    if(format==="groups"){
+      const ks=parts(), word = mode==="duo"?"teams":"players";
+      if(ks.filter(k=>grp[k]==="A").length<2 || ks.filter(k=>grp[k]==="B").length<2) return err.textContent=`Each group needs at least 2 ${word}.`;
+    }
+    const sched = pids => {
+      if(format!=="groups") return schedule(pids,cycles);
+      groups = {A:[],B:[]}; parts().forEach(k=>groups[grp[k]].push(keyToPid[k]||k));
+      return groupsSchedule(groups,cycles);
+    };
     if(mode==="duo"){
       if(ids.length<3) return err.textContent="Pick at least 3 players.";
       if(teams.length<2) return err.textContent="Need at least 2 teams.";
       const tm={}, pids=[];
-      teams.forEach((p,i)=>{ const tid="d"+(i+1); tm[tid]={id:tid, members:p}; pids.push(tid); });
-      const {matches,rounds}=schedule(pids,cycles);
+      teams.forEach((p,i)=>{ const tid="d"+(i+1); tm[tid]={id:tid, members:p}; pids.push(tid); keyToPid[p.join("+")]=tid; });
+      const {matches,rounds}=sched(pids);
       t={id,name,mode:"duo",teams:tm,players:pids,cycles,rounds,matches,status:"active",createdAt:Date.now(),createdBy:ME().id};
     } else {
       if(ids.length<2) return err.textContent="Pick at least 2 players.";
-      const {matches,rounds}=schedule(ids,cycles);
+      const {matches,rounds}=sched(ids);
       t={id,name,mode:"solo",players:ids,cycles,rounds,matches,status:"active",createdAt:Date.now(),createdBy:ME().id};
     }
+    if(groups){ t.format="groups"; t.groups=groups; }
     const first = Object.values(t.matches).sort((a,b)=>a.round-b.round||a.n-b.n)[0];
     const map={["tournaments/"+id]:t, ...notifMap(tUsers(t), "🏁 "+name+" has started!", `First match: ${pName(t,first.home)} vs ${pName(t,first.away)}`)};
     ui.tid=id; ui.view="home"; closeSheet(); dbUpdate(map); toast("Tournament created");
@@ -1000,6 +1117,7 @@ function sheetNewTour(){
 
 function sheetManage(tid){
   const t=DB.tournaments[tid]; if(!t) return closeSheet();
+  if(isGroups(t)) return openSheet(`<div class="h it" style="font-size:24px;font-weight:700">Players</div><div class="mut" style="margin:12px 0 4px">Players can't be added or removed once a group tournament has started. Create a new tournament instead.</div><button class="btn ghost" style="margin-top:12px" data-a="close">OK</button>`);
   const inUsers=new Set(tUsers(t)), free=users().filter(u=>!inUsers.has(u.id));
   const pick = sheetManage.pick = (sheetManage.tid===tid ? sheetManage.pick : []) ; sheetManage.tid=tid;
   openSheet(`<div class="h it" style="font-size:24px;font-weight:700">Players</div>
@@ -1065,8 +1183,8 @@ function sheetConfirm(title, text, okLabel, fn, danger){
   $("#okc").onclick=()=>{ closeSheet(); fn(); };
 }
 function finishTour(id){
-  const t=DB.tournaments[id], rows=standings(t), w=t.winner||rows[0].id;
-  dbUpdate({[`tournaments/${id}/status`]:"finished",[`tournaments/${id}/winner`]:w,[`tournaments/${id}/finishedAt`]:Date.now(),
+  const t=DB.tournaments[id], rows=standings(t), w=t.winner||(isGroups(t)&&koWinner((t.matches||{}).ko_final))||rows[0].id;
+  dbUpdate({[`tournaments/${id}/status`]:"finished",[`tournaments/${id}/manualFinish`]:isGroups(t)||null,[`tournaments/${id}/winner`]:w,[`tournaments/${id}/finishedAt`]:Date.now(),
     ...notifMap("all","🏆 "+pName(t,w)+" win"+(isDuo(t)?"":"s")+" "+t.name+"!","The admin closed the tournament.")});
 }
 
@@ -1105,7 +1223,7 @@ document.addEventListener("click", e=>{
         <button class="btn danger" style="margin-top:8px" id="tm_del">Delete tournament</button>`);
       const mg=$("#tm_manage"); if(mg) mg.onclick=()=>{ sheetManage.pick=[]; sheetManage(id); };
       const f=$("#tm_finish"); if(f) f.onclick=()=>{ closeSheet(); el.dataset.a="finish"; sheetConfirm("Finish tournament?","The current leader will be crowned. Unplayed matches stay unplayed.","Finish",()=>finishTour(id)); };
-      const r=$("#tm_reopen"); if(r) r.onclick=()=>{ closeSheet(); const rows=standings(t); dbUpdate({[`tournaments/${id}/status`]:"active",[`tournaments/${id}/finishedAt`]:null,[`tournaments/${id}/winner`]:isClinched(rows)?rows[0].id:null}); };
+      const r=$("#tm_reopen"); if(r) r.onclick=()=>{ closeSheet(); const rows=standings(t); dbUpdate({[`tournaments/${id}/status`]:"active",[`tournaments/${id}/finishedAt`]:null,[`tournaments/${id}/manualFinish`]:null,[`tournaments/${id}/winner`]:isGroups(t)?null:(isClinched(rows)?rows[0].id:null)}); };
       $("#tm_del").onclick=()=>sheetConfirm("Delete tournament?","This removes all its matches and stats. Can't be undone.","Delete",()=>{ ui.tid=null; dbUpdate({["tournaments/"+id]:null}); },true);
       break; }
   }
