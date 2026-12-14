@@ -454,6 +454,15 @@ function groupsSchedule(groups, cycles){
   ko("ko_final", G+2, "final", "Winner SF 1", "Winner SF 2");
   return {matches, rounds:G+2};
 }
+/* knockout has begun once the semi-finals are drawn (group stage complete) */
+const koStarted = t => matchesOf(t).some(m=>m.ko && (m.home || m.played));
+const groupOf = (t,pid) => ["A","B"].find(g=>groupIds(t,g).includes(pid));
+/* keep the knockout matchdays right after the last group matchday */
+function koRounds(t, extra=[]){
+  const tid=t.id, gr=[...matchesOf(t).filter(m=>!m.ko), ...extra].map(m=>m.round), G=gr.length?Math.max(...gr):0, map={};
+  matchesOf(t).filter(m=>m.ko).forEach(m=>{ const want = G + (m.ko==="sf"?1:2); if(m.round!==want) map[`tournaments/${tid}/matches/${m.id}/round`]=want; });
+  return map;
+}
 /* fill knockout slots from results and crown the final winner — returns a db update map */
 function groupsProgress(t){
   const tid=t.id, M=t.matches||{}, map={}, base=`tournaments/${tid}/matches/`;
@@ -495,6 +504,7 @@ function notifMap(to, title, body, extra={}){
 /* re-evaluate champion/completion after the roster changes */
 function settle(tid){
   const t=DB.tournaments[tid]; if(!t || t.status!=="active") return;
+  if(isGroups(t)){ const gm=groupsProgress(t); if(Object.keys(gm).length) dbUpdate(gm); return; }
   const ms=matchesOf(t), rows=standings(t), map={};
   if(rows.length<2) return;
   if(ms.length && ms.every(m=>m.played)){
@@ -514,12 +524,17 @@ function removeParticipant(tid,pid){
   map[`tournaments/${tid}/players`]=playersOf(t).filter(x=>x!==pid);
   matchesOf(t).forEach(m=>{ if(m.home===pid||m.away===pid) map[`tournaments/${tid}/matches/${m.id}`]=null; });
   if(isDuo(t)) map[`tournaments/${tid}/teams/${pid}`]=null;
-  Object.assign(map, notifMap(notifyTo, "➖ "+name+" left "+t.name, "Their matches were removed from the league."));
+  if(isGroups(t)){
+    const g=groupOf(t,pid); if(g) map[`tournaments/${tid}/groups/${g}`]=groupIds(t,g).filter(x=>x!==pid);
+    const left=matchesOf(t).filter(m=>!m.ko && m.home!==pid && m.away!==pid);
+    Object.assign(map, koRounds({...t, matches:Object.fromEntries(left.concat(matchesOf(t).filter(m=>m.ko)).map(m=>[m.id,m]))}));
+  }
+  Object.assign(map, notifMap(notifyTo, "➖ "+name+" left "+t.name, "Their matches and points were removed."));
   dbUpdate(map); settle(tid);
 }
 /* new participant: catch-up fixtures vs everyone, one per matchday starting now */
-function addParticipant(tid,pid,team){
-  const t=DB.tournaments[tid], others=playersOf(t), ms=matchesOf(t), map={};
+function addParticipant(tid,pid,team,group){
+  const t=DB.tournaments[tid], all=playersOf(t), others = group ? groupIds(t,group) : all, ms = group ? matchesOf(t).filter(m=>!m.ko) : matchesOf(t), map={}, added=[];
   const open=ms.filter(m=>!m.played), r0 = open.length ? Math.min(...open.map(m=>m.round)) : (ms.length?Math.max(...ms.map(m=>m.round))+1:1);
   let n = ms.length ? Math.max(...ms.map(m=>m.n||0)) : 0, k=0;
   const opp = shuffle(others);
@@ -528,15 +543,18 @@ function addParticipant(tid,pid,team){
       const homeNew = (i+c)%2===0;
       const id="m"+Date.now().toString(36)+(k).toString().padStart(3,"0");
       // n:0.5-style ordering puts catch-up games first within their matchday
-      map[`tournaments/${tid}/matches/${id}`]={id, round:r0+k, n:-(1000-k), home: homeNew?pid:o, away: homeNew?o:pid, played:false, catchup:true};
+      const nm={id, round:r0+k, n:-(1000-k), home: homeNew?pid:o, away: homeNew?o:pid, played:false, catchup:true};
+      if(group) nm.group=group;
+      map[`tournaments/${tid}/matches/${id}`]=nm; added.push(nm);
       k++;
     });
   }
   if(team) map[`tournaments/${tid}/teams/${pid}`]=team;
-  map[`tournaments/${tid}/players`]=[...others,pid];
+  map[`tournaments/${tid}/players`]=[...all,pid];
+  if(group){ map[`tournaments/${tid}/groups/${group}`]=[...others,pid]; Object.assign(map, koRounds(t, added)); }
   const tmp={...t, teams:{...(t.teams||{}), ...(team?{[pid]:team}:{})}};
   const name=pName(tmp,pid);
-  Object.assign(map, notifMap([...tUsers(t), ...members(tmp,pid)], "➕ "+name+" joined "+t.name, k+" catch-up matches added."));
+  Object.assign(map, notifMap([...tUsers(t), ...members(tmp,pid)], "➕ "+name+" joined "+t.name, k+" catch-up matches added"+(group?" in Group "+group:"")+"."));
   dbUpdate(map); settle(tid);
 }
 
@@ -1117,28 +1135,35 @@ function sheetNewTour(){
 
 function sheetManage(tid){
   const t=DB.tournaments[tid]; if(!t) return closeSheet();
-  if(isGroups(t)) return openSheet(`<div class="h it" style="font-size:24px;font-weight:700">Players</div><div class="mut" style="margin:12px 0 4px">Players can't be added or removed once a group tournament has started. Create a new tournament instead.</div><button class="btn ghost" style="margin-top:12px" data-a="close">OK</button>`);
+  const G = isGroups(t);
+  if(G && koStarted(t)) return openSheet(`<div class="h it" style="font-size:24px;font-weight:700">Players</div><div class="mut" style="margin:12px 0 4px">The knockout stage has started, so players can't be added or removed anymore.</div><button class="btn ghost" style="margin-top:12px" data-a="close">OK</button>`);
   const inUsers=new Set(tUsers(t)), free=users().filter(u=>!inUsers.has(u.id));
   const pick = sheetManage.pick = (sheetManage.tid===tid ? sheetManage.pick : []) ; sheetManage.tid=tid;
-  openSheet(`<div class="h it" style="font-size:24px;font-weight:700">Players</div>
-    <div class="sec h">In tournament</div>
-    ${playersOf(t).map(p=>`<div class="team" style="justify-content:space-between">
+  if(G && !["A","B"].includes(sheetManage.grp)) sheetManage.grp = groupIds(t,"A").length<=groupIds(t,"B").length ? "A" : "B";
+  const grpSel = G ? sheetManage.grp : null;
+  const pRow = (p,canRm) => `<div class="team" style="justify-content:space-between">
       <div class="row" style="gap:8px;min-width:0">${pAv(t,p,"sm")}<span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(pName(t,p))}</span></div>
-      ${playersOf(t).length>2?`<button class="btn sm ghost" data-rm="${p}">Remove</button>`:""}</div>`).join("")}
+      ${canRm?`<button class="btn sm ghost" data-rm="${p}">Remove</button>`:""}</div>`;
+  openSheet(`<div class="h it" style="font-size:24px;font-weight:700">Players</div>
+    ${G ? ["A","B"].map(g=>`<div class="sec h">Group ${g}</div>${groupIds(t,g).map(p=>pRow(p, groupIds(t,g).length>2)).join("")}`).join("")
+        : `<div class="sec h">In tournament</div>${playersOf(t).map(p=>pRow(p, playersOf(t).length>2)).join("")}`}
+    ${G?`<div class="small mut" style="margin:6px 4px 0">A group needs at least 2 to remove someone.</div>`:""}
     <div class="sec h">${isDuo(t)?"Add team":"Add player"}</div>
+    ${G && free.length?`<div class="seg" style="margin-bottom:10px">${["A","B"].map(g=>`<button class="${grpSel===g?"on":""}" data-grp="${g}">To Group ${g}</button>`).join("")}</div>`:""}
     ${free.length? `<div style="display:flex;flex-wrap:wrap;gap:8px">${free.map(u=>`<button class="chip ${pick.includes(u.id)?"on":""}" data-add="${u.id}">${esc(u.name)}</button>`).join("")}</div>
       ${isDuo(t)?`<div class="row" style="margin-top:10px"><button class="btn sm sec2 grow" style="width:100%" data-randpair="1" ${!free.length?"disabled":""}>Random pair</button><button class="btn sm grow" style="width:100%" data-addteam="1" ${!pick.length?"disabled style='opacity:.5;width:100%'":""}>Add team</button></div>`:""}`
       : `<div class="small mut">Everyone is already in</div>`}`);
   $("#modal").querySelectorAll("[data-rm]").forEach(b=>b.onclick=()=>{ const p=b.dataset.rm;
     sheetConfirm(`Remove ${esc(pName(t,p))}?`,"","Remove",()=>{ removeParticipant(tid,p); toast("Removed"); },true); });
   $("#modal").querySelectorAll("[data-add]").forEach(b=>b.onclick=()=>{ const id=b.dataset.add;
-    if(!isDuo(t)){ sheetConfirm(`Add ${esc(U(id).name)}?`,"","Add",()=>{ addParticipant(tid,id); toast("Added"); }); return; }
+    if(!isDuo(t)){ sheetConfirm(`Add ${esc(U(id).name)}${G?" to Group "+grpSel:""}?`,"","Add",()=>{ addParticipant(tid,id,null,grpSel); toast("Added"); }); return; }
     const i=pick.indexOf(id); i>=0?pick.splice(i,1):(pick.length<2&&pick.push(id)); sheetManage(tid); });
+  $("#modal").querySelectorAll("[data-grp]").forEach(b=>b.onclick=()=>{ sheetManage.grp=b.dataset.grp; sheetManage(tid); });
   const rp=$("[data-randpair]"); if(rp) rp.onclick=()=>{ sheetManage.pick=shuffle(free.map(u=>u.id)).slice(0,2); sheetManage(tid); };
   const at=$("[data-addteam]"); if(at) at.onclick=()=>{ if(!pick.length) return;
     const nums=Object.keys(t.teams||{}).map(k=>parseInt(k.slice(1))||0), tid2="d"+(Math.max(0,...nums)+1);
     const team={id:tid2, members:[...pick]}; sheetManage.pick=[];
-    sheetConfirm(`Add ${pick.map(id=>esc(U(id).name)).join(" & ")}${pick.length===1?" (solo)":""}?`,"","Add team",()=>{ addParticipant(tid,tid2,team); toast("Team added"); }); };
+    sheetConfirm(`Add ${pick.map(id=>esc(U(id).name)).join(" & ")}${pick.length===1?" (solo)":""}${G?" to Group "+grpSel:""}?`,"","Add team",()=>{ addParticipant(tid,tid2,team,grpSel); toast("Team added"); }); };
 }
 
 function sheetNotifs(){
@@ -1195,7 +1220,7 @@ document.addEventListener("click", e=>{
   if(a==="closebg"){ if(e.target===el) closeSheet(); return; }
   switch(a){
     case "close": closeSheet(); break;
-    case "manage": sheetManage.pick=[]; sheetManage(id); break;
+    case "manage": sheetManage.pick=[]; sheetManage.grp=null; sheetManage(id); break;
     case "toggleup": ui.allUp=!ui.allUp; render(); break;
     case "pickuser": ui.login={step:"pass",user:id}; render(); break;
     case "loginback": ui.login={step:"pick"}; render(); break;
@@ -1221,7 +1246,7 @@ document.addEventListener("click", e=>{
       openSheet(`<div class="h it" style="font-size:24px;font-weight:700">${esc(t.name)}</div>
         ${t.status==="active"?`<button class="btn sec2" style="margin-top:12px" id="tm_manage">Manage players</button><button class="btn sec2" style="margin-top:8px" id="tm_finish">Finish now</button>`:`<button class="btn sec2" style="margin-top:12px" id="tm_reopen">Reopen tournament</button>`}
         <button class="btn danger" style="margin-top:8px" id="tm_del">Delete tournament</button>`);
-      const mg=$("#tm_manage"); if(mg) mg.onclick=()=>{ sheetManage.pick=[]; sheetManage(id); };
+      const mg=$("#tm_manage"); if(mg) mg.onclick=()=>{ sheetManage.pick=[]; sheetManage.grp=null; sheetManage(id); };
       const f=$("#tm_finish"); if(f) f.onclick=()=>{ closeSheet(); el.dataset.a="finish"; sheetConfirm("Finish tournament?","The current leader will be crowned. Unplayed matches stay unplayed.","Finish",()=>finishTour(id)); };
       const r=$("#tm_reopen"); if(r) r.onclick=()=>{ closeSheet(); const rows=standings(t); dbUpdate({[`tournaments/${id}/status`]:"active",[`tournaments/${id}/finishedAt`]:null,[`tournaments/${id}/manualFinish`]:null,[`tournaments/${id}/winner`]:isGroups(t)?null:(isClinched(rows)?rows[0].id:null)}); };
       $("#tm_del").onclick=()=>sheetConfirm("Delete tournament?","This removes all its matches and stats. Can't be undone.","Delete",()=>{ ui.tid=null; dbUpdate({["tournaments/"+id]:null}); },true);
